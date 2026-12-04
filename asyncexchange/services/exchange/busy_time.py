@@ -146,20 +146,20 @@ class BusyTimeService(AsyncExchangeBaseService):
         )
         result = CalendarXmlHelper.parse_getitem_response(root)
 
+        resolved_addresses: dict[str, str | None] = {}
         for item in result:
             item.start = item.start.astimezone(self.tz)
             item.end = item.end.astimezone(self.tz)
 
-            if item.organizer and item.organizer.email_address:
-                resolved = await self.resolve_email_address(item.organizer.email_address)
+            for mailbox in (item.organizer, *item.required_attendees, *item.optional_attendees):
+                if mailbox is None or not mailbox.email_address:
+                    continue
+                address = mailbox.email_address
+                if address not in resolved_addresses:
+                    resolved_addresses[address] = await self.resolve_email_address(address)
+                resolved = resolved_addresses[address]
                 if resolved:
-                    item.organizer.email_address = resolved
-
-            for recipient in item.required_attendees + item.optional_attendees:
-                if recipient.email_address:
-                    resolved = await self.resolve_email_address(recipient.email_address)
-                    if resolved:
-                        recipient.email_address = resolved
+                    mailbox.email_address = resolved
 
         return result
 

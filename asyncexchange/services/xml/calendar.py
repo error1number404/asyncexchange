@@ -38,6 +38,9 @@ class CalendarXmlHelper:
         Build the EWS ``FindItem`` request body for the Calendar folder
         using a ``CalendarView`` over ``[start, end)``.
 
+        Request IDs and dates for the initial calendar scan. GetItem
+        fetches the remaining meeting properties.
+
         When ``email`` is set, the request targets that mailbox's calendar
         (requires appropriate permissions); otherwise the authenticated
         user's calendar is used.
@@ -61,13 +64,8 @@ class CalendarXmlHelper:
       <m:ItemShape>
         <t:BaseShape>IdOnly</t:BaseShape>
         <t:AdditionalProperties>
-          <t:FieldURI FieldURI="item:Subject" />
           <t:FieldURI FieldURI="calendar:Start" />
           <t:FieldURI FieldURI="calendar:End" />
-          <t:FieldURI FieldURI="calendar:Location" />
-          <t:FieldURI FieldURI="calendar:IsAllDayEvent" />
-          <t:FieldURI FieldURI="calendar:LegacyFreeBusyStatus" />
-          <t:FieldURI FieldURI="calendar:Organizer" />
         </t:AdditionalProperties>
       </m:ItemShape>
       <m:CalendarView MaxEntriesReturned="{max_entries}" StartDate="{start_utc}" EndDate="{end_utc}" />
