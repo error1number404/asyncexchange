@@ -108,6 +108,14 @@ class CalendarXmlHelper:
         # use naive UTC wall times (no Z) with Bias=0.
         start_local = start_utc.rstrip("Z")
         end_local = end_utc.rstrip("Z")
+        # Validate against the same whole-second UTC timestamps sent to EWS.
+        window = dt.datetime.fromisoformat(end_local) - dt.datetime.fromisoformat(start_local)
+        if window <= dt.timedelta(minutes=5):
+            raise ValueError("A merged free/busy window must be longer than 5 minutes")
+        if not 5 <= merged_free_busy_interval <= 1440:
+            raise ValueError("The merged free/busy interval must be between 5 and 1440 minutes")
+        if dt.timedelta(minutes=merged_free_busy_interval) >= window:
+            merged_free_busy_interval = 5
         addresses = [email] if isinstance(email, str) else email
         mailbox_data = "\n".join(
             f"""        <t:MailboxData>
