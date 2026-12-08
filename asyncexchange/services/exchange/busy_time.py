@@ -1,11 +1,13 @@
 import datetime as dt
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 
 import httpx
 
 from asyncexchange.models.calendar import CalendarMeeting
 from asyncexchange.services.exchange.base import AsyncExchangeBaseService
 from asyncexchange.services.xml.calendar import CalendarXmlHelper
+from asyncexchange.services.xml.email import EWS_NS
 
 
 class BusyTimeService(AsyncExchangeBaseService):
@@ -49,13 +51,8 @@ class BusyTimeService(AsyncExchangeBaseService):
         subject/body/location/attendees are empty unless free/busy
         permissions grant limited details.
         """
-        def _to_service_tz(value: dt.datetime) -> dt.datetime:
-            if value.tzinfo is None:
-                value = value.replace(tzinfo=self.tz)
-            return value.astimezone(self.tz)
-
-        start = _to_service_tz(start)
-        end = _to_service_tz(end)
+        start = self._to_service_tz(start)
+        end = self._to_service_tz(end)
 
         if email:
             detailed = await self._try_get_calendar_meetings(
@@ -66,7 +63,7 @@ class BusyTimeService(AsyncExchangeBaseService):
             )
             if detailed is not None:
                 return detailed
-            return await self._get_free_busy_meetings(
+            return await self.get_free_busy_meetings(
                 start=start,
                 end=end,
                 email=email,
@@ -155,6 +152,8 @@ class BusyTimeService(AsyncExchangeBaseService):
                 if mailbox is None or not mailbox.email_address:
                     continue
                 address = mailbox.email_address
+                if "@" in address and not address.startswith("/"):
+                    continue
                 if address not in resolved_addresses:
                     resolved_addresses[address] = await self.resolve_email_address(address)
                 resolved = resolved_addresses[address]
@@ -163,29 +162,56 @@ class BusyTimeService(AsyncExchangeBaseService):
 
         return result
 
-    async def _get_free_busy_meetings(
-        self,
-        *,
-        start: dt.datetime,
-        end: dt.datetime,
-        email: str,
+    def _to_service_tz(self, value: dt.datetime) -> dt.datetime:
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=self.tz)
+        return value.astimezone(self.tz)
+
+    async def get_free_busy_meetings(
+        self, *, email: str, start: dt.datetime, end: dt.datetime
     ) -> list[CalendarMeeting]:
-        body = CalendarXmlHelper.build_getuseravailability_body(
-            email=email,
-            start=start,
-            end=end,
-        )
-        root = await self._post_ews(
-            soap_action=(
-                "http://schemas.microsoft.com/exchange/services/2006/messages/"
-                "GetUserAvailability"
-            ),
-            body=body,
-        )
-        result = CalendarXmlHelper.parse_getuseravailability_response(root)
-
-        for item in result:
-            item.start = item.start.astimezone(self.tz)
-            item.end = item.end.astimezone(self.tz)
-
+        """Fetch one mailbox's busy intervals directly. Raise on mailbox errors."""
+        results = await self.get_free_busy_meetings_batch(emails=[email], start=start, end=end)
+        result = results[email]
+        if isinstance(result, RuntimeError):
+            raise result
         return result
+
+    async def get_free_busy_meetings_batch(
+        self, *, emails: Iterable[str], start: dt.datetime, end: dt.datetime
+    ) -> dict[str, list[CalendarMeeting] | RuntimeError]:
+        """Map each address to its busy intervals or its EWS mailbox error.
+
+        Empty input makes no requests. Transport and batch-level failures raise.
+        Naive start and end times use the service timezone.
+        """
+        addresses = list(dict.fromkeys([emails] if isinstance(emails, str) else emails))
+        start = self._to_service_tz(start)
+        end = self._to_service_tz(end)
+        results: dict[str, list[CalendarMeeting] | RuntimeError] = {}
+        # EWS accepts up to 100 identities per availability request.
+        batch_size = 100
+        for offset in range(0, len(addresses), batch_size):
+            batch = addresses[offset:offset + batch_size]
+            body = CalendarXmlHelper.build_getuseravailability_body(email=batch, start=start, end=end)
+            root = await self._post_ews(
+                soap_action="http://schemas.microsoft.com/exchange/services/2006/messages/GetUserAvailability",
+                body=body,
+            )
+            responses = root.findall(".//m:FreeBusyResponseArray/m:FreeBusyResponse", EWS_NS)
+            if len(responses) != len(batch):
+                raise RuntimeError(f"Expected {len(batch)} mailbox responses, received {len(responses)}")
+            for email, response in zip(batch, responses, strict=True):
+                message = response.find("m:ResponseMessage", EWS_NS)
+                if message is None:
+                    raise RuntimeError(f"Missing availability response message for {email}")
+                if message.get("ResponseClass") != "Success":
+                    code = message.findtext("m:ResponseCode", "UnknownError", EWS_NS)
+                    results[email] = RuntimeError(f"{email}: {code}")
+                    continue
+                meetings = CalendarXmlHelper.parse_getuseravailability_response(response)
+                for meeting in meetings:
+                    meeting.start = meeting.start.astimezone(self.tz)
+                    meeting.end = meeting.end.astimezone(self.tz)
+                results[email] = meetings
+        return results

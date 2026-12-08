@@ -93,7 +93,7 @@ class CalendarXmlHelper:
     @staticmethod
     def build_getuseravailability_body(
         *,
-        email: str,
+        email: str | Iterable[str],
         start: dt.datetime,
         end: dt.datetime,
         merged_free_busy_interval: int = 30,
@@ -108,7 +108,17 @@ class CalendarXmlHelper:
         # use naive UTC wall times (no Z) with Bias=0.
         start_local = start_utc.rstrip("Z")
         end_local = end_utc.rstrip("Z")
-        safe_email = html.escape(email, quote=True)
+        addresses = [email] if isinstance(email, str) else email
+        mailbox_data = "\n".join(
+            f"""        <t:MailboxData>
+          <t:Email>
+            <t:Address>{html.escape(address, quote=True)}</t:Address>
+          </t:Email>
+          <t:AttendeeType>Required</t:AttendeeType>
+          <t:ExcludeConflicts>false</t:ExcludeConflicts>
+        </t:MailboxData>"""
+            for address in addresses
+        )
 
         # Bias is minutes west of UTC. StandardTime/DaylightTime must use
         # different months — identical transitions make Exchange reject the TZ.
@@ -132,13 +142,7 @@ class CalendarXmlHelper:
         </t:DaylightTime>
       </t:TimeZone>
       <m:MailboxDataArray>
-        <t:MailboxData>
-          <t:Email>
-            <t:Address>{safe_email}</t:Address>
-          </t:Email>
-          <t:AttendeeType>Required</t:AttendeeType>
-          <t:ExcludeConflicts>false</t:ExcludeConflicts>
-        </t:MailboxData>
+{mailbox_data}
       </m:MailboxDataArray>
       <t:FreeBusyViewOptions>
         <t:TimeWindow>
